@@ -1,0 +1,49 @@
+name: release
+# Go: a tag vX.Y.Z is the release (the Go proxy serves it); this makes the
+# GitHub release page for it. TS: a tag ts/<name>@X.Y.Z publishes
+# ts/packages/<name> at that version to npm (NPM_TOKEN, an npm automation
+# token, a repository secret the owner sets).
+on:
+  push:
+    tags: ["v*", "ts/*@*"]
+permissions:
+  contents: write
+jobs:
+  go:
+    if: startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+  ts:
+    if: startsWith(github.ref_name, 'ts/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: ts/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: publish
+        working-directory: ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          tag="${GITHUB_REF_NAME#ts/}"; name="${tag%@*}"; ver="${tag##*@}"
+          dir="packages/$name"
+          test -d "$dir" || { echo "no package $dir"; exit 1; }
+          got=$(node -p "require('./$dir/package.json').version")
+          test "$got" = "$ver" || { echo "$dir is $got, tag says $ver"; exit 1; }
+          pnpm install --frozen-lockfile=false
+          pnpm --filter "./$dir" --if-present build
+          pnpm --filter "./$dir" --if-present test
+          pnpm --filter "./$dir" publish --access public --no-git-checks
